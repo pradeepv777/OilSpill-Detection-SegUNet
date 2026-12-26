@@ -7,35 +7,24 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from PIL import Image
 from torchvision import transforms
-from model import SegNet
+from model import MODELS, get_device
 import argparse
 
 
-def get_device():
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
-        return torch.device("mps")
-    if hasattr(torch.backends, "directml") and torch.backends.directml.is_available():
-        return torch.device("directml")
-    return torch.device("cpu")
-
-
-def predict(image_path, output_dir, checkpoint_path, device):
+def predict(image_path, output_dir, checkpoint_path, device, arch="segnet"):
     # load model
-    model = SegNet(in_channels=1, num_classes=1).to(device)
+    model = MODELS[arch](in_channels=1, num_classes=1).to(device)
     if not os.path.exists(checkpoint_path):
         print(f"Model checkpoint not found at {checkpoint_path}. Please train the model first.")
         return
 
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device))
+    model.load_state_dict(torch.load(checkpoint_path, map_location=device, weights_only=True))
     model.eval()
     print(f"Model loaded from {checkpoint_path}")
 
     #Load and preprocess image
     img_pil = Image.open(image_path).convert("L")
-    img_resized = img_pil.resize((256, 256), Image.LANCZOS)
+    img_resized = img_pil.resize((256, 256), Image.BILINEAR)
 
     transform = transforms.ToTensor()
     img_tensor = transform(img_resized).unsqueeze(0).to(device)
@@ -77,7 +66,7 @@ def predict(image_path, output_dir, checkpoint_path, device):
             spine.set_edgecolor("white")
             spine.set_linewidth(1.5)
 
-    plt.suptitle("Oil Spill Detection - SegNet", fontsize=16,
+    plt.suptitle(f"Oil Spill Detection - {arch.upper()}", fontsize=16,
                  fontweight="bold", color="white", y=1.02)
     plt.tight_layout()
 
@@ -101,11 +90,13 @@ def main():
     parser.add_argument("--checkpoint", type=str,
                         default="models/saved_models/segnet_best_model.pth",
                         help="Path to model checkpoint")
+    parser.add_argument("--arch", type=str, choices=list(MODELS), default="segnet",
+                        help="Model architecture")
     args = parser.parse_args()
 
     device = get_device()
     print(f"Using device: {device}")
-    predict(args.image, args.output, args.checkpoint, device)
+    predict(args.image, args.output, args.checkpoint, device, args.arch)
 
 
 if __name__ == "__main__":

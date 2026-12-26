@@ -1,0 +1,2 @@
+accuracy,precision,recall,specificity,f1,iou,dice,TP,FP,FN,TN,roc_auc,avg_precision
+0.902545,0.839664,0.774721,0.947719,0.805886,0.674882,0.805886,21411287,4088547,6226121,74114685,0.957587,0.900042

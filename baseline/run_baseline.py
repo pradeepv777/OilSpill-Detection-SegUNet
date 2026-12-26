@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from PIL import Image
 from sklearn.metrics import (
-    confusion_matrix, ConfusionMatrixDisplay,
+    ConfusionMatrixDisplay,
     roc_curve, auc,
     precision_recall_curve, average_precision_score,
 )
@@ -26,10 +26,20 @@ def run_otsu_baseline(sensor="both", output_dir="baseline", num_samples=8):
     for s in sensors:
         sat_dir = os.path.join("dataset", "test", s, "sat")
         gt_dir = os.path.join("dataset", "test", s, "gt")
-        
-        imgs = sorted([os.path.join(sat_dir, f) for f in os.listdir(sat_dir) if f.endswith((".jpg", ".png"))])
-        masks = sorted([os.path.join(gt_dir, f) for f in os.listdir(gt_dir) if f.endswith((".jpg", ".png"))])
-        
+
+        imgs = sorted(os.path.join(sat_dir, f) for f in os.listdir(sat_dir) if f.endswith((".jpg", ".png")))
+        masks = []
+        for img_path in imgs:
+            stem = os.path.splitext(os.path.basename(img_path))[0].replace("_sat", "")
+            candidates = [
+                os.path.join(gt_dir, f"{stem}_mask.png"),
+                os.path.join(gt_dir, f"{stem}_mask.jpg"),
+            ]
+            mask_path = next((p for p in candidates if os.path.exists(p)), None)
+            if mask_path is None:
+                raise FileNotFoundError(f"Missing mask for test image: {img_path}")
+            masks.append(mask_path)
+
         image_paths.extend(imgs)
         mask_paths.extend(masks)
         print(f"Found {len(imgs)} test samples for {s}")
@@ -37,9 +47,10 @@ def run_otsu_baseline(sensor="both", output_dir="baseline", num_samples=8):
     total_samples = len(image_paths)
     print(f"\nTotal test samples to evaluate with Otsu Baseline: {total_samples}")
 
-    all_preds = []
-    all_labels = []
-    all_scores = []
+    tp = fp = fn = tn = 0
+    sub_labels = []
+    sub_scores = []
+    subsample_step = 10  # shortcut: 10x subsample keeps ROC/PR in RAM; use histogram bins for huge sets
 
     # Store a few candidates for sample visualization (favoring samples that contain oil spill)
     vis_candidates = []
@@ -49,7 +60,7 @@ def run_otsu_baseline(sensor="both", output_dir="baseline", num_samples=8):
         img = Image.open(img_path).convert("L")
         mask = Image.open(mask_path).convert("L")
 
-        img_resized = np.array(img.resize((256, 256), Image.LANCZOS), dtype=np.uint8)
+        img_resized = np.array(img.resize((256, 256), Image.BILINEAR), dtype=np.uint8)
         mask_resized = np.array(mask.resize((256, 256), Image.NEAREST), dtype=np.uint8)
 
         gt_bin = (mask_resized > 127).astype(np.uint8)
@@ -61,24 +72,22 @@ def run_otsu_baseline(sensor="both", output_dir="baseline", num_samples=8):
         # Higher darkness score = higher likelihood of oil spill
         darkness_score = (255.0 - img_resized.astype(np.float32)) / 255.0
 
-        all_preds.append(pred_bin.flatten())
-        all_labels.append(gt_bin.flatten())
-        all_scores.append(darkness_score.flatten())
+        tp += int(((pred_bin == 1) & (gt_bin == 1)).sum())
+        fp += int(((pred_bin == 1) & (gt_bin == 0)).sum())
+        fn += int(((pred_bin == 0) & (gt_bin == 1)).sum())
+        tn += int(((pred_bin == 0) & (gt_bin == 0)).sum())
+
+        sub_labels.append(gt_bin.flatten()[::subsample_step])
+        sub_scores.append(darkness_score.flatten()[::subsample_step])
 
         if gt_bin.sum() > 2000 and len(vis_candidates) < num_samples * 2:
             vis_candidates.append((img_path, img_resized, gt_bin, pred_bin, thresh_val))
 
-    all_preds = np.concatenate(all_preds)
-    all_labels = np.concatenate(all_labels)
-    all_scores = np.concatenate(all_scores)
+    sub_labels = np.concatenate(sub_labels)
+    sub_scores = np.concatenate(sub_scores)
 
     # Compute pixel-level metrics
     smooth = 1e-7
-    tp = int(((all_preds == 1) & (all_labels == 1)).sum())
-    fp = int(((all_preds == 1) & (all_labels == 0)).sum())
-    fn = int(((all_preds == 0) & (all_labels == 1)).sum())
-    tn = int(((all_preds == 0) & (all_labels == 0)).sum())
-
     accuracy = (tp + tn) / (tp + tn + fp + fn + smooth)
     precision = tp / (tp + fp + smooth)
     recall = tp / (tp + fn + smooth)
@@ -88,14 +97,12 @@ def run_otsu_baseline(sensor="both", output_dir="baseline", num_samples=8):
     dice = 2 * tp / (2 * tp + fp + fn + smooth)
 
     print("\nComputing ROC and PR curves...")
-    # Subsample for faster ROC/PR computation if array is huge
-    subsample_step = 10
-    fpr, tpr, _ = roc_curve(all_labels[::subsample_step], all_scores[::subsample_step])
+    fpr, tpr, _ = roc_curve(sub_labels, sub_scores)
     roc_auc = auc(fpr, tpr)
-    prec_c, rec_c, _ = precision_recall_curve(all_labels[::subsample_step], all_scores[::subsample_step])
-    ap = average_precision_score(all_labels[::subsample_step], all_scores[::subsample_step])
+    prec_c, rec_c, _ = precision_recall_curve(sub_labels, sub_scores)
+    ap = average_precision_score(sub_labels, sub_scores)
 
-    cm = confusion_matrix(all_labels, all_preds)
+    cm = np.array([[tn, fp], [fn, tp]])
 
     metrics = {
         "model": "Otsu_Thresholding_Baseline",

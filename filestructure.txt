@@ -1,4 +1,4 @@
-1. Oilspill_DetectionSegNet/
+1. OilSpill-Detection-SegUNet/
   README.md
   metrics
   models
@@ -10,7 +10,6 @@
   model.py
   train.py
   predict.py
-  utils.py
   evaluate.py
 
  2. DATASET STRUCTURE
